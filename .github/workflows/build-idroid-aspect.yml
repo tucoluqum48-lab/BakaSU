@@ -63,11 +63,14 @@ jobs:
       - name: Pack vendor libs and assets
         run: |
           set -e
+          cp -r vendor/lib out/lib
+          cp -r vendor/assets out/assets
           cd out
-          if [ -d ../vendor/lib ]; then zip -q -r base.apk lib; fi
-          if [ -d ../vendor/assets ]; then zip -q -r base.apk assets; fi
-          unzip -l base.apk | grep -E 'lib/arm64|assets/(gpu|audio|daemons)' | head -12 || true
+          zip -q -r -X base.apk lib assets
+          echo "--- 打包后体积 ---"
           ls -l base.apk
+          echo "--- 关键条目 ---"
+          unzip -l base.apk | grep -E 'lib/arm64-v8a/|assets/(gpu|audio|daemons)/' | head -20 || true
 
       - name: Align and sign
         run: |
