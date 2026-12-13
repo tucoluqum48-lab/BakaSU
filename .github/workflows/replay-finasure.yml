@@ -37,8 +37,12 @@ jobs:
           git checkout -B v204-brand $(cat /tmp/v204.sha)
           git log -1 --oneline
           set +e
-          git apply --3way /tmp/ours.patch 2>&1 | tail -30
-          rc=${PIPESTATUS[0]}
+          git apply --3way /tmp/ours.patch > /tmp/apply.log 2>&1
+          rc=$?
+          echo "=== apply 输出（前 60 行）==="
+          head -60 /tmp/apply.log
+          echo "=== apply 输出（末 20 行）==="
+          tail -20 /tmp/apply.log
           set -e
           echo "apply rc=$rc"
           {
