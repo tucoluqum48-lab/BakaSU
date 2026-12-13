@@ -15,58 +15,52 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.GH_PAT }}
 
-      - name: Fetch upstream refs
+      - name: Fetch upstream v2.0.4 tag
         run: |
           set -e
           git remote add upstream https://github.com/LyraVoid/FinaSU.git
-          git fetch --no-tags upstream v2.0.4
-          git fetch --no-tags upstream 8633a6dc
-          echo "v2.0.4 = $(git rev-parse FETCH_HEAD 2>/dev/null || true)"
-          BASE=$(git merge-base HEAD 8633a6dc)
-          echo "merge-base=$(git rev-parse 8633a6dc)"
-          echo "BASE=8633a6dc" >> $GITHUB_ENV
+          git fetch --no-tags upstream refs/tags/v2.0.4:refs/tags/up-v2.0.4
+          git rev-parse up-v2.0.4 > /tmp/v204.sha
+          echo "v2.0.4 = $(cat /tmp/v204.sha)"
+          echo "base 8633a6dc 是否在本地: $(git cat-file -t 8633a6dc 2>/dev/null || echo no)"
 
       - name: Build our change patch
         run: |
           set -e
-          git diff 8633a6dc v203-brand > /tmp/ours.patch || true
+          git diff 8633a6dc v203-brand > /tmp/ours.patch
           echo "patch 大小: $(wc -c < /tmp/ours.patch) B"
-          grep -c '^diff --git' /tmp/ours.patch | sed 's/^/  文件数: /'
+          echo "文件数: $(grep -c '^diff --git' /tmp/ours.patch)"
 
       - name: Create v204-brand and apply
         run: |
           set -e
-          git checkout -b v204-brand $(git rev-parse 8633a6dc >/dev/null 2>&1; git rev-parse v2.0.4)
-          # 上面一行若失败，改用 FETCH_HEAD 指向的 v2.0.4
+          git checkout -B v204-brand $(cat /tmp/v204.sha)
           git log -1 --oneline
           set +e
-          git apply --3way /tmp/ours.patch
-          rc=$?
+          git apply --3way /tmp/ours.patch 2>&1 | tail -30
+          rc=${PIPESTATUS[0]}
           set -e
           echo "apply rc=$rc"
-          if [ $rc -ne 0 ]; then
+          {
+            echo "APPLY_RC=$rc"
+          } >> $GITHUB_ENV
+          if [ "$rc" != "0" ]; then
             echo "--- 冲突文件 ---"
-            git diff --name-only --diff-filter=U | head -30
-            echo "--- 未合并条目（前 20 行）---"
-            git status --short | head -20
+            git diff --name-only --diff-filter=U | head -40
+            git status --short | head -40
           fi
-          echo "rc=$rc" >> $GITHUB_ENV
 
-      - name: Fix version and commit
-        if: env.rc == '0'
+      - name: Fix version, commit, push
+        if: env.APPLY_RC == '0'
         run: |
           set -e
           sed -i 's/return 33418  \/\/ FIXED_MANAGER_VERSION/return 33426  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
           sed -i 's/"v2.0.3"  \/\/ FIXED_MANAGER_VERSION/"v2.0.4"  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
           grep -n 'FIXED_MANAGER_VERSION' manager/build.gradle.kts
-          git checkout -b v204-brand 2>/dev/null || true
-          git add -A
+          git -c user.email=ci@dsha -c user.name=dsha add -A
           git -c user.email=ci@dsha -c user.name=dsha commit -m "feat(v2.0.4): 重放 DeepseekSU 自有改动（版本 33426 / v2.0.4）"
           git push origin HEAD:v204-brand --force
 
-      - name: Report conflicts
-        if: env.rc != '0'
-        run: |
-          echo "::warning::apply 有冲突，需要人工处理"
-          git status --short | head -40
-          exit 1
+      - name: Fail on conflicts
+        if: env.APPLY_RC != '0'
+        run: exit 1
