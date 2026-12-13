@@ -27,7 +27,7 @@ jobs:
       - name: Build our change patch
         run: |
           set -e
-          git diff 8633a6dc v203-brand > /tmp/ours.patch
+          git diff --binary 8633a6dc v203-brand > /tmp/ours.patch
           echo "patch 大小: $(wc -c < /tmp/ours.patch) B"
           echo "文件数: $(grep -c '^diff --git' /tmp/ours.patch)"
 
