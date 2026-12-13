@@ -79,9 +79,9 @@ jobs:
           BT="$SDK/build-tools/$(ls "$SDK/build-tools" | sort -V | tail -1)"
           cd out
           "$BT/zipalign" -f 4 base.apk aligned.apk
-          keytool -genkeypair -keystore ks.jks -storepass android -keypass android \
-            -alias idroid -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=iDroid aspect" >/dev/null 2>&1
+          # 固定签名密钥（来自私有仓库 dsha-keys，存为 secret），保证后续可直接覆盖安装
+          echo "${{ secrets.IDROID_KEYSTORE_B64 }}" | base64 -d > ks.jks
+          keytool -list -keystore ks.jks -storepass android | head -5
           "$BT/apksigner" sign --ks ks.jks --ks-pass pass:android --key-pass pass:android \
             --out idroid-aspect.apk aligned.apk
           "$BT/apksigner" verify --print-certs idroid-aspect.apk | head -6
