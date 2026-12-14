@@ -1,0 +1,1242 @@
+name: 6.12.23 DeepseekSU欧加真oki内核快速构建
+
+env:
+  TZ: Asia/Shanghai
+  ANDROID_VERSION: 'android16'
+  KERNEL_VERSION: '6.12'
+  SUB_VERSION: '23'
+  KERNEL_NAME: 'android16-5-gb2a876903b49-ab14541642-4k'
+  CCACHE_KEY: ccache-ecsv4-6.12.23
+
+on:
+  workflow_dispatch:
+    inputs:
+      finasu_ref:
+        description: 'FinaSU 源码 ref（默认 dev：上游发布所在分支，等同最新版；可填精确 tag 如 v2.0.0 固定版本）'
+        required: true
+        type: string
+        default: 'dev'
+      ksu_type:
+        description: 'root 实现（本线固定 FinaSU 驱动 + DeepseekSU 管理器，无其它选项）'
+        required: true
+        type: choice
+        default: 'deepseeksu'
+        options:
+          - 'deepseeksu'
+      hook_backend:
+        description: 'Hook 后端。inline=默认（SUSFS Inline，需 50_add 的插桩点，构建时强校验）；tracepoint=回退选项'
+        required: true
+        type: choice
+        default: 'inline'
+        options:
+          - 'inline'
+          - 'tracepoint'
+      susfs_patch_mode:
+        description: 'SUSFS 补丁范围。full=27块全打(策略面全挡/时序偶发)；partial=只丢hooks.c(挡策略面+避开时序抖动)；trimmed=丢SELinux四块(策略面全暴露)'
+        required: true
+        type: choice
+        default: 'full'
+        options:
+          - 'full'
+          - 'partial'
+          - 'trimmed'
+      susfs_enable:
+        description: '是否开启susfs(用于增强隐藏环境挂载功能; 可能轻微增加耗电，上游更新导致不稳定时或不需要可关闭)'
+        required: true
+        type: boolean
+        default: 'true'
+      kpm_enable:
+        description: '是否开启kpm(使用KpatchNext独立实现kpm(支持任意KSU/面具环境); 不需要可保持默认关闭)'
+        required: true
+        type: boolean
+        default: 'false'
+      lz4_enable:
+        description: '是否安装 lz4 1.10.0+zstd 1.5.7 补丁'
+        required: true
+        type: boolean
+        default: 'true'
+      lz4kd_enable:
+        description: '是否安装 LZ4KD 补丁(若已开启lz4+zstd补丁则可不开启)'
+        required: true
+        type: boolean
+        default: 'false'
+      bbr_enable:
+        description: "是否启用bbr算法(优化上行数据,对手机日用无太大意义甚至可能负优化;false关闭,true仅加入算法,default启用算法并设为默认)"
+        required: true
+        type: choice
+        default: 'false'
+        options:
+          - 'false'
+          - 'true'
+          - 'default'
+      droidspaces_enable:
+        description: '是否启用Droidspaces容器支持(轻量化的完整Linux容器支持;false关闭,standard开启容器+ntsync支持,extend开启更多测试支持项)'
+        required: true
+        type: choice
+        default: 'false'
+        options:
+          - 'false'
+          - 'standard'
+          - 'extend'
+      better_net:
+        description: '是否开启网络功能拓展配置(用于为ipset及需要iptables等高级网络功能内核支持的程序提供支持)'
+        required: true
+        type: boolean
+        default: 'false'
+      adios_enable:
+        description: '是否启用ADIOS IO调度器支持(提升IO读写性能)'
+        required: true
+        type: boolean
+        default: 'true'
+      rekernel_enable:
+        description: '是否启用Re-Kernel支持(与Freezer/NoActive等软件配合, 提升应用冻结能力)'
+        required: true
+        type: boolean
+        default: 'false'
+      baseband_guard:
+        description: '是否开启内核级基带保护(阻止一切对非用户分区的写入，有效防止格机)'
+        required: true
+        type: boolean
+        default: 'false'
+      ccache_update:
+        description: '更新ccache缓存(将本次编译生成的ccache缓存覆盖至仓库缓存，在更改编译配置、源码或需要刷新缓存时开启)'
+        required: true
+        type: boolean
+        default: 'false'
+      ccache_debug:
+        description: '是否上传 Ccache调试日志(用于调试, 无需要不必开启)'
+        required: true
+        type: boolean
+        default: 'false'
+      kernel_suffix:
+        description: '内核后缀(留空默认,开头别加连字符,勿加空格等影响指令运行的保留字符)'
+        required: false
+        type: string
+        default: ''
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      ksuver: ${{ steps.ksu_version.outputs.ksuver }}
+      ak3name: ${{ steps.create_zip.outputs.ak3name }}
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - name: 安装环境依赖+初始化源码仓库及llvm-clang19工具链
+        run: |
+          rm -rf kernel_workspace
+          mkdir kernel_workspace
+          cd kernel_workspace
+          echo "当前仓库：tucoluqum48-lab/oppo_oplus_realme_sm8850"
+          echo "当前分支：main"
+          
+          sudo apt-mark hold firefox &&
+          sudo apt-mark hold libc-bin &&
+          sudo apt purge man-db &&
+          sudo rm -rf /var/lib/man-db/auto-update &&
+          sudo apt update &&
+          sudo apt-get install -y --no-install-recommends binutils python-is-python3 libssl-dev libelf-dev libdw-dev &
+          #旧版完整指令：（由于经过验证大部分指令已内置于GitHub Action环境中，故进行精简）
+          #sudo apt-get install -y --no-install-recommends curl bison flex make binutils git perl gcc python3 python-is-python3 bc libssl-dev libelf-dev libdw-dev zip unzip ccache
+          
+          #使用最新版ccache v4.12.2（Ubuntu软件仓库的版本并非最新）
+          wget https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/lib/ccache-x86-64 -O ccache &&
+          sudo cp -f ./ccache /usr/bin/ccache &&
+          sudo chmod +x /usr/bin/ccache &&
+          rm -f ./ccache &
+          
+          echo "正在克隆源码仓库..."
+          aria2c -s16 -x16 -k1M https://github.com/cctv18/android_kernel_common_oneplus_sm8850/archive/refs/heads/oneplus/sm8850_v_16.0.0_oneplus_15.zip -o common.zip && 
+          unzip -q common.zip && 
+          mv "android_kernel_common_oneplus_sm8850-oneplus-sm8850_v_16.0.0_oneplus_15" common &&
+          rm -rf common.zip &
+          
+          echo "正在克隆llvm-clang19工具链..." &&
+          mkdir -p clang19 &&
+          aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/clang-r536225.zip -o clang.zip &&
+          unzip -q clang.zip -d clang19 &&
+          rm -rf clang.zip &
+          
+          echo "正在克隆Rust 1.82.0工具链..." &&
+          mkdir -p rust &&
+          aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/rust.zip -o rust.zip &&
+          unzip -q rust.zip -d rust &&
+          rm -rf rust.zip &
+          
+          echo "正在克隆构建工具..." &&
+          aria2c -s16 -x16 -k1M https://github.com/cctv18/oneplus_sm8650_toolchain/releases/download/LLVM-Clang19-r536225/build-tools.zip -o build-tools.zip &&
+          unzip -q build-tools.zip &&
+          rm -rf build-tools.zip &
+          
+          wait
+          echo "所有源码及llvm-clang19工具链初始化完成！"
+          echo "正在去除 dirty 后缀..."
+          for f in common/scripts/setlocalversion; do
+            sed -i 's/ -dirty//g' "$f"
+            sed -i '$i res=$(echo "$res" | sed '\''s/-dirty//g'\'')' "$f"
+          done
+
+      - name: 配置ccache目录
+        run: |
+          echo "CCACHE_DIR=$HOME/.ccache_${{ env.KERNEL_VERSION }}.${{ env.SUB_VERSION }}" >> $GITHUB_ENV
+          echo "CCACHE_MAXSIZE=3G" >> $GITHUB_ENV
+          echo "当前磁盘空间："
+          df -h
+          echo "当前构建内核版本：${{ env.KERNEL_VERSION }}.${{ env.SUB_VERSION }}"
+          if [[ "${{ github.event.inputs.droidspaces_enable }}" != "false" ]]; then
+            CCACHE_REAL_KEY=${{ env.CCACHE_KEY }}-Droidspaces
+          else
+            CCACHE_REAL_KEY=${{ env.CCACHE_KEY }}-none
+          fi
+          echo "CCACHE_REAL_KEY=$CCACHE_REAL_KEY" >> $GITHUB_ENV
+
+      - name: 载入当前版本内核的 ccache缓存
+        uses: actions/cache@v5
+        id: ccache-restore
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ env.CCACHE_REAL_KEY }}-${{ runner.os }}-main
+          restore-keys: |
+            ${{ env.CCACHE_REAL_KEY }}-${{ runner.os }}-
+            ${{ env.CCACHE_REAL_KEY }}-
+
+      - name: 拉取公共预置 ccache 缓存
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "检查本地缓存状态..."
+          if [ -d "${{ env.CCACHE_DIR }}" ] && [ "$(ls -A ${{ env.CCACHE_DIR }} 2>/dev/null)" ]; then
+            echo "检测到本地已成功载入 ccache 缓存，跳过公共 ccache 拉取！"
+            exit 0
+          fi
+          
+          echo "未命中缓存，尝试拉取最新公共 ccache ..."
+          mkdir -p ${{ env.CCACHE_DIR }}
+          if [[ "${{ github.event.inputs.droidspaces_enable }}" != "false" ]]; then
+            FILE_NAME="ccache-${{ env.KERNEL_VERSION }}.${{ env.SUB_VERSION }}-Droidspaces.tar.zst"
+          else
+            FILE_NAME="ccache-${{ env.KERNEL_VERSION }}.${{ env.SUB_VERSION }}.tar.zst"
+          fi
+          
+          if gh release download -p "$FILE_NAME" -R cctv18/public_ccache; then
+            echo "成功下载 $FILE_NAME，正在解压..."
+            tar -I zstd -xf "$FILE_NAME" -C ${{ env.CCACHE_DIR }}
+            echo "公共 ccache 恢复完成！"
+          else
+            echo "公共 ccache 中未找到对应的 ccache 文件，将进行全量全新编译..."
+          fi
+
+      - name: 清除旧 ccache 缓存
+        if: inputs.ccache_update
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "正在清除仓库中的旧 ccache 缓存..."
+          if gh cache delete ${{ env.CCACHE_REAL_KEY }}-${{ runner.os }}-main -R tucoluqum48-lab/oppo_oplus_realme_sm8850; then
+            echo "成功删除旧的 ccache 缓存！"
+          else
+            echo "旧缓存不存在或已被清理！"
+          fi
+      
+      - name: 初始化并配置ccache
+        run: |
+          # 设置ccache环境变量
+          export CCACHE_COMPILERCHECK="none"
+          export CCACHE_BASEDIR="${{ github.workspace }}"
+          export CCACHE_NOHASHDIR="true"
+          export CCACHE_NOHARDLINK="true"
+          export CCACHE_DIR="${{ env.CCACHE_DIR }}"
+          export CCACHE_MAXSIZE="${{ env.CCACHE_MAXSIZE }}"
+          
+          # 确保ccache目录存在
+          mkdir -p "$CCACHE_DIR"
+          
+          # 每次运行都重新配置缓存大小
+          echo "配置ccache缓存大小为: $CCACHE_MAXSIZE"
+          ccache -M "$CCACHE_MAXSIZE"
+          ccache -o compression=true
+          
+          # 显示初始缓存状态
+          echo "ccache初始状态:"
+          ccache -s
+          
+          # 如果缓存恢复命中，显示详细信息
+          if [ "${{ steps.ccache-restore.outputs.cache-hit }}" == 'true' ]; then
+            echo "ccache缓存命中详情:"
+            ccache -sv
+          fi
+
+      - name: 添加 FinaSU（替代 KernelSU）
+        id: ksu_version
+        run: |
+          echo "正在集成 FinaSU（实验线）…"
+          cd kernel_workspace
+          FINASU_REF="${{ github.event.inputs.finasu_ref }}"
+          # 支持分支与标签：先按分支拉，404 再按标签拉（v2.0.0 这类是 tag）
+          curl -LSsf "https://raw.githubusercontent.com/LyraVoid/FinaSU/refs/heads/${FINASU_REF}/kernel/setup.sh" -o /tmp/finasu_setup.sh \
+            || curl -LSsf "https://raw.githubusercontent.com/LyraVoid/FinaSU/refs/tags/${FINASU_REF}/kernel/setup.sh" -o /tmp/finasu_setup.sh \
+            || curl -LSsf "https://raw.githubusercontent.com/LyraVoid/FinaSU/${FINASU_REF}/kernel/setup.sh" -o /tmp/finasu_setup.sh \
+            || { echo "无法获取 setup.sh（ref=${FINASU_REF}：分支/标签/提交 SHA 都不存在）"; exit 1; }
+          ( cd ./common && sh /tmp/finasu_setup.sh "${FINASU_REF}" ) || { echo "FinaSU setup 失败"; exit 1; }
+
+          echo "=== 集成结果 ==="
+          ls -l ./common/drivers/kernelsu || { echo "symlink 未创建"; exit 1; }
+          echo "--- Makefile 中的 kernelsu 行 ---"
+          grep -n 'kernelsu' ./common/drivers/Makefile || { echo "drivers/Makefile 未包含 kernelsu"; exit 1; }
+          echo "--- Kconfig 中的 kernelsu 行 ---"
+          grep -n 'kernelsu' ./common/drivers/Kconfig || { echo "drivers/Kconfig 未包含 kernelsu"; exit 1; }
+
+          # FinaSU 的 Kbuild 用 -I$(srctree)/$(src)/include 定位头文件；
+          # 在本仓库（drivers/kernelsu 是符号链接）上 $(src) 解析不可靠，
+          # 直接替换成绝对路径，并留一行调试输出便于确认。
+          KB=./common/FinaSU/kernel/Kbuild
+          sed -i 's|^ccflags-y += -I$(KSU_KERNEL_DIR) -I$(KSU_KERNEL_DIR)/include|ccflags-y += -I$(srctree)/drivers/kernelsu -I$(srctree)/drivers/kernelsu/include|' "$KB"
+          grep -n '^ccflags-y += -I$(srctree)/drivers/kernelsu' "$KB" || { echo "Kbuild 的 include 替换失败"; exit 1; }
+          # 同理 KSU_KERNEL_DIR 的赋值本身要用 srctree 版：规则里的 prerequisite
+          # 在读取规则时即展开，追加到文件末尾来不及
+          sed -i 's|^KSU_KERNEL_DIR := $(srctree)/$(src)|KSU_KERNEL_DIR := $(srctree)/drivers/kernelsu|' "$KB"
+          grep -n '^KSU_KERNEL_DIR := ' "$KB"
+
+          # 版本串去掉 @<branch>：显示 v1.6.5-f96445f9（不暴露分支名）
+          python3 - "$KB" <<'PYVER'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8').read()
+          before = s
+          s = s.replace('@$(KSU_VERSION_BRANCH)', '')
+          if s != before:
+              open(p, 'w', encoding='utf-8').write(s)
+              print('已去掉 @$(KSU_VERSION_BRANCH)')
+          else:
+              print('未找到分支片段，保持原样')
+          PYVER
+          grep -n 'KSU_VERSION_FULL :=' "$KB" | head -2
+          echo '$(info [DBG] src=$(src) srctree=$(srctree) KSU_KERNEL_DIR=$(KSU_KERNEL_DIR))' >> "$KB"
+          echo "Kbuild include 已改为绝对路径"
+
+          # === 让内核信任 FinaSU 官方管理器（0x2cc / 2d89b50a…）===
+          # FinaSU Kbuild 默认 KSU_EXPECTED_SIZE/HASH = 0x033b / c371…（官方 KernelSU 管理器）
+          # 必须就地改成本家证书：ccflags-y 在 248 行就展开，追加到文件末尾无效。
+          sed -i 's|^KSU_EXPECTED_SIZE := 0x033b|KSU_EXPECTED_SIZE := 0x2cc|' "$KB"
+          sed -i 's|^KSU_EXPECTED_HASH := c371061b19d8c7d7d6133c6a9bafe198fa944e50c1b31c9d8daa8d7f1fc2d2d6|KSU_EXPECTED_HASH := 2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458|' "$KB"
+          echo "--- 覆盖后的 manager 签名（构建日志里 $(info) 也会打印）---"
+          grep -n '^KSU_EXPECTED_SIZE :=\|^KSU_EXPECTED_HASH :=' "$KB"
+          grep -q '2d89b50aaf1db013c2b6738f973f48b62ea21a3a8d7216bfec3521065d448458' "$KB" || { echo "签名覆盖失败: HASH 未生效（上游默认值可能已变）"; exit 1; }
+          grep -q '^KSU_EXPECTED_SIZE := 0x2cc' "$KB" || { echo "签名覆盖失败: SIZE 未生效（期望 ^KSU_EXPECTED_SIZE := 0x2cc）"; exit 1; }
+
+          # === 追加第二信任槽：让内核同时信任"我们自建的管理器" ===
+          # CONFIG_KSU_DYNAMIC_MANAGER 生效时 apk_sign.c 用 { FINASU_TRUSTED… } + 预设行；
+          # FINASU_TRUSTED 会优先取 slot2，直接把 slot2 设成我们证书会挤掉官方 0x2cc
+          # → 改为在信任表里追加一行 TRUSTED，两个证书都保留
+          AC=./common/drivers/kernelsu/manager/apk_sign.c
+          if [ -f "$AC" ]; then
+            python3 - "$AC" <<'PYINS'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8').read()
+          marker = 'APK_SIGN_FLAG_TRUSTED, "FinaSU" },'
+          extra = '\n    { 0x369, "77969000a4789181b19bf0cdd5ef24b2ecf731e17082e439e4d1e75f1bad673d", APK_SIGN_FLAG_TRUSTED, "CustomManager" },'
+          if '77969000a478' in s:
+              print('already-present')
+          elif marker in s:
+              s = s.replace(marker, marker + extra, 1)
+              open(p, 'w', encoding='utf-8').write(s)
+              print('inserted')
+          else:
+              print('marker-missing')
+          PYINS
+            grep -n 'CustomManager' "$AC" || true
+            grep -q '77969000a478' "$AC" || { echo "追加信任槽失败"; exit 1; }
+            echo "双信任槽就位"
+          else
+            echo "未找到 apk_sign.c，跳过第二槽"
+          fi
+
+          # 计算版本号（与 FinaSU 的 Kbuild 同算法：30000 + git rev-list --count）
+          git config --global --add safe.directory "$PWD/common/drivers/kernelsu" 2>/dev/null || true
+          N=$(git -C ./common/drivers/kernelsu rev-list --count HEAD 2>/dev/null || echo 0)
+          KSU_VERSION=$((30000 + N))
+          echo "KSU_VERSION=${KSU_VERSION}" >> $GITHUB_ENV
+          echo "KSUVER=${KSU_VERSION}" >> $GITHUB_ENV
+          echo "ksuver=${KSU_VERSION}" >> $GITHUB_OUTPUT
+          echo "FinaSU 集成完成，版本号 ${KSU_VERSION}"
+
+      - name: 补齐 SUSFS 2.4.0 缺失的 Kconfig 项（FinaSU 线跳过）
+        run: |
+          echo "FinaSU 正式线：跳过「补齐 SUSFS 2.4.0 缺失的 Kconfig 项」（本线自带）"
+
+      - name: 应用 SUSFS 内核补丁（FinaSU 线）
+        if: inputs.susfs_enable
+        run: |
+          cd kernel_workspace
+          echo "添加 susfs4oki 内核补丁（FinaSU 自带 supercall 集成，不需要 10_enable）..."
+          git clone --depth=1 https://github.com/cctv18/susfs4oki.git susfs4ksu -b oki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}
+          echo "SUSFS 版本: $( grep -m1 SUSFS_VERSION susfs4ksu/kernel_patches/include/linux/susfs.h || true )"
+          cp ./susfs4ksu/kernel_patches/50_add_susfs_in_gki-${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch ./common/
+          cp ./susfs4ksu/kernel_patches/fs/* ./common/fs/
+          cp ./susfs4ksu/kernel_patches/include/linux/* ./common/include/linux/
+          cd ./common
+          MODE="${{ github.event.inputs.susfs_patch_mode }}"
+          export MODE
+          SUSFS_FULL=$(ls 50_add_susfs_in_gki-*.patch | head -1)
+          if [ "$MODE" = "full" ]; then
+            echo "-- full：27 块全打（sus_type / avd / selinuxfs / status / hooks）"
+            SUSFS_PATCH="$SUSFS_FULL"
+          else
+            if [ "$MODE" = "partial" ]; then
+              echo "-- partial：只丢 security/selinux/hooks.c（避开 setprocattr 争用与时序抖动）"
+              DROPLIST="security/selinux/hooks.c"
+            else
+              echo "-- trimmed：丢 SELinux 四块（策略面全暴露）"
+              DROPLIST="security/selinux/hooks.c security/selinux/selinuxfs.c security/selinux/ss/services.c security/selinux/status.c"
+            fi
+            DROPLIST="$DROPLIST" python3 - "$SUSFS_FULL" <<'PYTRIM'
+          import os, re, sys
+          src = sys.argv[1]
+          blocks = re.split(r'(?m)^(?=diff --git )', open(src).read())
+          DROP = tuple(os.environ["DROPLIST"].split())
+          kept = [b for b in blocks if not any(d in b.splitlines()[0] for d in DROP)]
+          open("50_mode.patch", "w").write("".join(kept))
+          print(f"-- SUSFS mode={os.environ.get('MODE','?')}: {len(kept)-1}/{len(blocks)-1} blocks kept")
+          PYTRIM
+            SUSFS_PATCH=50_mode.patch
+          fi
+          echo "   使用: $SUSFS_PATCH ($(grep -c '^diff --git' "$SUSFS_PATCH") 块)"
+          patch -p1 -F 3 < "$SUSFS_PATCH" || true
+          echo "=== 失败块检查 ==="
+          ls *.rej 2>/dev/null && { echo "有 .rej：补丁未完全应用"; } || echo "无 .rej"
+          echo "=== 确认 SUSFS 文件就位 ==="
+          ls -l include/linux/susfs.h include/linux/susfs_def.h fs/susfs.c || { echo "SUSFS 文件缺失"; exit 1; }
+          echo "susfs_add_sus_type 出现次数: $(grep -c 'susfs_add_sus_type' fs/susfs.c || true)"
+          echo "=== SELinux 块落地情况（按模式应有不同）==="
+          for f in security/selinux/hooks.c security/selinux/selinuxfs.c \
+                   security/selinux/ss/services.c security/selinux/status.c; do
+            printf "  %-38s susfs 符号数=%s\n" "$f" "$(grep -c 'susfs' "$f" 2>/dev/null || echo 0)"
+          done
+          if [ "$MODE" != "trimmed" ]; then
+            grep -q 'susfs_is_sus_type_rcu' security/selinux/ss/services.c \
+              && echo "  → sus_type 挂点已就位" \
+              || echo "  → 警告：sus_type 挂点缺失"
+          fi
+
+      - name: 检查 SUSFS Inline 前提（hook_backend=inline 时强制）
+        if: inputs.hook_backend == 'inline'
+        run: |
+          echo "=== 检查内核里是否已有 Inline 所需的 ksu_handle_* 插桩点 ==="
+          cd kernel_workspace
+          SRC=common
+          MISS=0
+          check() {
+            f="$SRC/$1"; sym="$2"
+            if [ -f "$f" ] && grep -Fq "$sym" "$f"; then
+              printf "  OK    %-24s %-40s\n" "$1" "$sym"
+            else
+              printf "  MISS  %-24s %-40s\n" "$1" "$sym"
+              MISS=$((MISS+1))
+            fi
+          }
+          check drivers/input/input.c ksu_handle_input_handle_event
+          check fs/exec.c ksu_handle_execveat
+          check fs/exec.c ksu_handle_execveat_sucompat
+          check fs/exec.c ksu_handle_post_execveat_sucompat
+          check fs/exec.c ksu_setup_preinit_file
+          check fs/exec.c ksu_preinit_handle_post_execveat
+          check fs/open.c ksu_handle_faccessat
+          check fs/read_write.c ksu_handle_sys_read
+          check fs/stat.c ksu_handle_stat
+          check fs/stat.c ksu_handle_vfs_fstat
+          check kernel/reboot.c ksu_handle_sys_reboot
+          check kernel/sys.c ksu_handle_setresuid
+          echo "=== 缺失项: $MISS ==="
+          if [ "$MISS" -eq 0 ]; then
+            echo "结论: SUSFS Inline 可用"
+          else
+            echo "结论: SUSFS Inline 不可用（缺少上面 MISS 的插桩点）"
+            exit 1
+          fi
+
+      - name: 隐藏 FolkZygisk 的 dex2oat 挂载（仅非 root 视角）
+        if: inputs.susfs_enable
+        run: |
+          echo "在 /proc/*/mountinfo 输出层过滤 dex2oat 包装挂载（root 仍可见）…"
+          cd kernel_workspace/common
+          F=fs/proc_namespace.c
+          [ -f "$F" ] || { echo "缺少 $F，跳过"; exit 0; }
+          python3 - "$F" <<'PYDEX'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8').read()
+
+          FILTER_NS = (
+          "\t/* [hide-dex2oat] 隐藏 FolkZygisk 建立的 dex2oat 包装挂载（非 root 视角） */\n"
+          "\tif (real_mount(mnt)->mnt_mountpoint && real_mount(mnt)->mnt_mountpoint->d_name.name &&\n"
+          "\t    !strncmp(real_mount(mnt)->mnt_mountpoint->d_name.name, \"dex2oat\", 7))\n"
+          "\t\treturn 0;\n"
+          )
+          FILTER_BASE = (
+          "\t/* [hide-dex2oat] 非 root 视角过滤 dex2oat 包装挂载 */\n"
+          "\tif (from_kuid_munged(current_user_ns(), current_uid()) != 0 &&\n"
+          "\t    real_mount(mnt)->mnt_mountpoint && real_mount(mnt)->mnt_mountpoint->d_name.name &&\n"
+          "\t    !strncmp(real_mount(mnt)->mnt_mountpoint->d_name.name, \"dex2oat\", 7))\n"
+          "\t\treturn 0;\n"
+          )
+
+          if 'hide-dex2oat' in s:
+              print('已存在过滤代码，跳过')
+          else:
+              # 1) susfs_show_mountinfo（非 su 进程走这条）
+              a = "static int susfs_show_mountinfo(struct seq_file *m, struct vfsmount *mnt)\n{\n"
+              if a in s:
+                  s = s.replace(a, a + FILTER_NS, 1)
+                  print('已插入 susfs_show_mountinfo')
+              else:
+                  print('未找到 susfs_show_mountinfo（SUSFS 未打？）')
+              # 2) base show_mountinfo（补一刀，带 uid 判断）
+              b = "static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)\n{\n"
+              if b in s:
+                  s = s.replace(b, b + FILTER_BASE, 1)
+                  print('已插入 show_mountinfo')
+              else:
+                  print('未找到 show_mountinfo')
+              # 3) 确保包含 uidgid / sched 头
+              if 'linux/uidgid.h' not in s:
+                  s = s.replace('#include <linux/fs_struct.h>', '#include <linux/fs_struct.h>\n#include <linux/uidgid.h>', 1)
+              if 'linux/sched.h' not in s and 'linux/sched/task.h' in s:
+                  s = s.replace('#include <linux/sched/task.h>', '#include <linux/sched/task.h>\n#include <linux/sched.h>', 1)
+              open(p, 'w', encoding='utf-8').write(s)
+          PYDEX
+          grep -c 'hide-dex2oat' "$F" | sed 's/^/  过滤点数量: /'
+          grep -n 'hide-dex2oat' "$F" | head -4
+
+      - name: 挂载前缀隐藏（hide_mount_prefix 能力）
+        if: inputs.susfs_enable
+        run: |
+          echo "在 /proc/self/{mounts,mountinfo,mountstats} 输出层按前缀过滤挂载（仅非 root）…"
+          cd kernel_workspace/common
+          F=fs/proc_namespace.c
+          [ -f "$F" ] || { echo "缺少 $F，跳过"; exit 0; }
+          python3 - "$F" <<'PYPFX'
+          import sys
+          p = sys.argv[1]
+          s = open(p, encoding='utf-8').read()
+
+          MARK = '[hide-mount-prefix]'
+          CALL = (
+              "\t/* [hide-mount-prefix] 按前缀隐藏挂载（仅非 root；表为空时零开销） */\n"
+              "\tif (susfs_mount_prefix_should_hide(mnt))\n"
+              "\t\treturn 0;\n"
+          )
+          FUNCS = [
+              'static int susfs_show_mountinfo(struct seq_file *m, struct vfsmount *mnt)',
+              'static int show_mountinfo(struct seq_file *m, struct vfsmount *mnt)',
+              'static int susfs_show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)',
+              'static int show_vfsmnt(struct seq_file *m, struct vfsmount *mnt)',
+              'static int susfs_show_vfsstat(struct seq_file *m, struct vfsmount *mnt)',
+              'static int show_vfsstat(struct seq_file *m, struct vfsmount *mnt)',
+          ]
+          if MARK in s:
+              print('已存在前缀过滤代码，跳过')
+          else:
+              hit = 0
+              for sig in FUNCS:
+                  a = sig + '\n{\n'
+                  if a in s:
+                      s = s.replace(a, a + CALL, 1)
+                      hit += 1
+                      print('已插入 ' + sig.split('(')[0].split()[-1])
+              if hit == 0:
+                  print('未找到任何 show_* 锚点（SUSFS 未打？）')
+              if 'linux/oplus_mem_zone.h' not in s:
+                  s = s.replace('#include <linux/fs_struct.h>',
+                                '#include <linux/fs_struct.h>\n#include <linux/oplus_mem_zone.h>', 1)
+              open(p, 'w', encoding='utf-8').write(s)
+          PYPFX
+          grep -c 'hide-mount-prefix' "$F" | sed 's/^/  前缀过滤点数量: /'
+          grep -q 'linux/oplus_mem_zone.h' "$F" && echo "  头文件已包含" || echo "  ! 缺头文件包含"
+
+
+      - name: 应用 hide_modules 补丁（FinaSU 线）
+        if: inputs.susfs_enable
+        run: |
+          echo "内建 hide_modules：模块名/符号/sysfs 隐藏 + /proc/oplus_mem_zone 节点…"
+          cd kernel_workspace/common
+          # 必须先有 susfs 主补丁落地的 fs/susfs.c（我们的桥接要挂进去）
+          [ -f fs/susfs.c ] || { echo "susfs 主补丁未应用：fs/susfs.c 不存在"; exit 1; }
+          grep -q susfs fs/Makefile || { echo "susfs 主补丁未应用：fs/Makefile 无 susfs 目标"; exit 1; }
+
+          BASE="https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/susfs_hide_modules"
+          wget -q "$BASE/0001-susfs-hide-modules.patch?v=$(date +%s)" -O ../hide_modules.patch || { echo "拉取补丁失败"; exit 1; }
+          echo "补丁大小: $(wc -c < ../hide_modules.patch) 字节"
+
+          if git apply --whitespace=nowarn ../hide_modules.patch; then
+            echo "补丁应用：git apply"
+          else
+            echo "git apply 失败，回退 patch -F 3"
+            patch -p1 -F 3 < ../hide_modules.patch || { echo "hide_modules 补丁打不上"; exit 1; }
+          fi
+
+          echo "=== 校验落地 ==="
+          ls -l fs/oplus_mem_zone.c include/linux/oplus_mem_zone.h
+          grep -c 'oplus_mem_zone' fs/Makefile
+          grep -c 'susfs_kernel_set_priority_uids' fs/susfs.c
+          echo "hide_modules 应用完成"
+
+      - name: 扩大 uid 过滤范围（多用户归一 + 隔离进程一律隐藏）
+        if: inputs.susfs_enable
+        run: |
+          set -e
+          cd kernel_workspace/common
+          python3 - <<'PYEOF'
+          import re
+
+          EXT_FUNC = '''
+          #ifdef CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER
+          extern bool susfs_is_priority_uid_filtered(uid_t uid);
+
+          /*
+           * 扩大 uid 过滤覆盖面（对齐 hma-uidfake）：
+           *   1. 多用户 / 分身：uid 先按用户段归一（%100000）再查名单
+           *   2. 隔离进程 90000-99999：一律视为隐藏
+           *      （等价于"隔离子进程继承父应用的隐藏规则"）
+           * 上游 susfs_is_priority_uid_filtered() 只认 10000-19999，这里在调用点扩展。
+           */
+          bool susfs_hide_uid_filtered_ext(u32 uid)
+          {
+          	u32 n = uid % 100000u;              /* 丢掉用户段，回到主用户 uid 空间 */
+
+          	if (n >= 90000u && n <= 99999u)     /* 隔离进程 */
+          		return true;
+
+          	return susfs_is_priority_uid_filtered((uid_t)n);
+          }
+          #else
+          bool susfs_hide_uid_filtered_ext(u32 uid)
+          {
+          	return false;
+          }
+          #endif
+          '''
+
+          def patch_callsite(path, call_re):
+              s = open(path, encoding='utf-8', errors='ignore').read()
+              n = len(re.findall(call_re, s))
+              if n == 0:
+                  print('MISS call in %s' % path)
+                  return 0
+              s = re.sub(call_re, 'susfs_hide_uid_filtered_ext(uid.val)', s)
+              anchor = 'extern bool susfs_is_priority_uid_filtered(uid_t uid);'
+              decl = 'extern bool susfs_hide_uid_filtered_ext(u32 uid);'
+              if anchor in s and decl not in s:
+                  s = s.replace(anchor, anchor + '\n' + decl, 1)
+              open(path, 'w', encoding='utf-8').write(s)
+              return n
+
+          p = 'fs/oplus_mem_zone.c'
+          s = open(p, encoding='utf-8', errors='ignore').read()
+          if 'susfs_hide_uid_filtered_ext' not in s:
+              open(p, 'w', encoding='utf-8').write(s + '\n' + EXT_FUNC)
+              print('APPEND ext function')
+
+          a = patch_callsite('kernel/sys.c', r'susfs_is_priority_uid_filtered\(uid\.val\)')
+          b = patch_callsite('block/ioprio.c', r'susfs_is_priority_uid_filtered\(uid\.val\)')
+          print('patched calls: sys.c=%d ioprio.c=%d' % (a, b))
+          if a + b < 4:
+              print('::warning::调用点少于 4 个（上游结构可能变了）')
+          PYEOF
+          echo '--- 校验 ---'
+          grep -n 'susfs_hide_uid_filtered_ext' kernel/sys.c block/ioprio.c | head -6 || true
+          grep -c 'susfs_hide_uid_filtered_ext' fs/oplus_mem_zone.c || true
+
+      - name: 【实验】注释全部 PRIO_USER 插桩（验证 Fgetpriority 是否由此产生）
+        if: inputs.susfs_enable
+        run: |
+          set -e
+          cd kernel_workspace/common
+          python3 - <<'PYEOF'
+          import re
+
+          def neutralise(path):
+              src = open(path, encoding="utf-8", errors="ignore").read()
+              count = [0]
+              rx = re.compile(
+                  r'(?P<i1>[ \t]*)if \([^\n]*(?:susfs_hide_uid_filtered_ext|susfs_is_priority_uid_filtered)\(uid\.val\)\)\n'
+                  r'(?P<i2>[ \t]*)(?P<stmt>goto out_unlock;|return -ESRCH;|break;)', re.M)
+              def repl(m):
+                  count[0] += 1
+                  return (f"{m.group('i1')}/* NEUTRALISED: prio uid filter off */\n"
+                          f"{m.group('i2')}/* {m.group('stmt')} */")
+              src = rx.sub(repl, src)
+              open(path, "w", encoding="utf-8").write(src)
+              return count[0]
+
+          a = neutralise("kernel/sys.c")
+          b = neutralise("block/ioprio.c")
+          print("neutralised prio hooks: sys.c=%d ioprio.c=%d" % (a, b))
+          if a + b < 4:
+              print("::warning::预期 4 处，实际 %d 处" % (a + b))
+          else:
+              print("校验通过：4 处全部注释")
+          PYEOF
+          echo '--- 校验 ---'
+          grep -n 'NEUTRALISED' kernel/sys.c block/ioprio.c | head -6 || true
+
+      - name: 生成 UAPI 头（FinaSU preinit 依赖）
+        run: |
+          cd kernel_workspace/common
+          # SUSFS 补丁在 fs/exec.c 调用了 ksu_preinit_*；FinaSU 仅在
+          # $(objtree)/usr/include/linux/unistd.h 存在时编译 preinit → 先生成 UAPI 头
+          echo "----- 生成 UAPI 头（供 FinaSU preinit 使用）-----"
+          make ARCH=arm64 O=out headers_install INSTALL_HDR_PATH="$PWD/out/usr" >/tmp/hdr.log 2>&1 || {
+            echo "headers_install 失败，末尾日志："; tail -15 /tmp/hdr.log; exit 1; }
+          ls -l out/usr/include/linux/unistd.h || { echo "unistd.h 未生成"; exit 1; }
+          echo "UAPI 头就绪"
+
+      - name: 应用 KSU attr 时序均衡补丁（FinaSU 线）
+        run: |
+          echo "给 FinaSU 的 my_setprocattr 补时序均衡（侧信道检测用）…"
+          cd kernel_workspace/common
+          D=drivers/kernelsu
+          F=$D/feature/selinux_hide.c
+          [ -f "$F" ] || { echo "找不到 $F，跳过"; exit 0; }
+          if grep -q '时序均衡' "$F"; then
+            echo "已包含时序均衡，跳过"
+          else
+            BASE="https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/other_patch"
+            wget -q "$BASE/ksu_attr_timing_finasu.patch?v=$(date +%s)" -O /tmp/timing_finasu.patch || { echo "拉取补丁失败"; exit 1; }
+            if patch -p2 -d "$D" -F 3 < /tmp/timing_finasu.patch; then
+              echo "时序均衡补丁应用成功"
+            else
+              echo "!! 时序均衡补丁失败（上游可能已改动），本次不含该补丁"
+            fi
+          fi
+          echo "时序均衡标记数: $(grep -c '时序均衡' "$F" || true)"
+
+      - name: 统一 selinux_hide 的上下文解析路径（FinaSU 线）
+        run: |
+          echo "把 my_setprocattr 的 live+EAGAIN 两段式改成单段 backup 解析…"
+          cd kernel_workspace/common
+          D=drivers/kernelsu
+          F=$D/feature/selinux_hide.c
+          [ -f "$F" ] || { echo "找不到 $F，跳过"; exit 0; }
+          if grep -q 'unify-lookup' "$F"; then
+            echo "已统一解析路径，跳过"
+          else
+            BASE="https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/other_patch"
+            wget -q "$BASE/ksu_attr_lookup_unify.patch?v=$(date +%s)" -O /tmp/unify.patch || { echo "拉取补丁失败"; exit 1; }
+            if patch -p2 -d "$D" -F 3 < /tmp/unify.patch; then
+              echo "解析路径统一补丁应用成功"
+            else
+              echo "!! 统一补丁失败（上游可能已改动），本次不含该补丁"
+            fi
+          fi
+          echo "unify 标记数: $(grep -c 'unify-lookup' "$F" || true)"
+
+      - name: 应用lz4 1.10.0 & zstd 1.5.7补丁
+        if: inputs.lz4_enable
+        run: |
+          echo "正在添加lz4 1.10.0 & zstd 1.5.7补丁…"
+          cd kernel_workspace
+          git clone --depth=1 https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850.git -b main $GITHUB_ACTOR
+          cp ./$GITHUB_ACTOR/zram_patch/001-lz4.patch ./common/
+          cp ./$GITHUB_ACTOR/zram_patch/002-zstd.patch ./common/
+          cd ./common
+          patch -p1 -F 3 < 001-lz4.patch || true
+          patch -p1 -F 3 < 002-zstd.patch || true
+
+      - name: 应用 lz4kd 补丁
+        if: inputs.lz4kd_enable
+        run: |
+          echo "正在添加lz4kd补丁…"
+          cd kernel_workspace/common
+          wget https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/other_patch/lz4kd.patch
+          patch -p1 -F 3 < lz4kd.patch || true
+          
+      - name: 添加SUSFS 配置项
+        if: inputs.susfs_enable
+        run: |
+          cd kernel_workspace
+          if [[ "${{ github.event.inputs.hook_backend }}" == "inline" ]]; then
+            echo "CONFIG_KSU_HOOK_SUSFS_INLINE=y" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_KSU_HOOK_TRACEPOINT=n" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "-- Hook 后端: SUSFS Inline"
+          else
+            echo "CONFIG_KSU_HOOK_TRACEPOINT=y" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_KSU_HOOK_SUSFS_INLINE=n" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "-- Hook 后端: Tracepoint"
+          fi
+          echo "CONFIG_KSU_SUSFS=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_HAS_MAGIC_MOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_SUS_PATH=y" >> ./common/arch/arm64/configs/gki_defconfig
+          # 2.4.0 的两个过滤特性默认没开，我们的节点通过 papp/sallow 走它们
+          echo "CONFIG_KSU_SUSFS_PRIORITY_UID_FILTER=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_SUS_MOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_KSU_DEFAULT_MOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_AUTO_ADD_SUS_BIND_MOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_SUS_KSTAT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_TRY_UMOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_AUTO_ADD_TRY_UMOUNT_FOR_BIND_MOUNT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_SPOOF_UNAME=y" >> ./common/arch/arm64/configs/gki_defconfig
+          # 诊断构建：临时打开 SUSFS 内核日志，用于定位 papp 解析失败的原因
+          # 定位完成后务必改回 =n（日志会留下痕迹）
+          echo "CONFIG_KSU_SUSFS_ENABLE_LOG=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_OPEN_REDIRECT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_KSU_SUSFS_SUS_MAP=y" >> ./common/arch/arm64/configs/gki_defconfig
+          
+      - name: 添加 KSU & 其他配置项
+        run: |
+          cd kernel_workspace
+          echo "CONFIG_KSU=y" >> ./common/arch/arm64/configs/gki_defconfig
+          if [[ "${{ github.event.inputs.susfs_enable }}" == "false" ]]; then
+            echo "CONFIG_KSU_SUSFS=n" >> ./common/arch/arm64/configs/gki_defconfig
+          fi
+          # 添加对 Mountify (backslashxx/mountify) 模块的支持
+          echo "CONFIG_TMPFS_XATTR=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_TMPFS_POSIX_ACL=y" >> ./common/arch/arm64/configs/gki_defconfig
+          # 注意：不要关闭 CONFIG_MODULE_SIG。
+          # 实测关闭后 struct module 布局变化，与厂商预编译 DLKM 的 ABI 不兼容，
+          # 表现为相机异常、电量显示 0、无法充电。taint 的 E 位就让它留着。
+          if [[ "${{ github.event.inputs.lz4kd_enable }}" == "true" ]]; then
+            echo "CONFIG_ZSMALLOC=y" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_CRYPTO_LZ4HC=y" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_CRYPTO_LZ4K=y" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_CRYPTO_LZ4KD=y" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_CRYPTO_842=y" >> ./common/arch/arm64/configs/gki_defconfig
+            #以下配置选项用于编译zram模块，开启与否不影响内核编译
+            echo "CONFIG_ZRAM_BACKEND_LZ4HC=y" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_ZRAM_BACKEND_LZ4K=y" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_ZRAM_BACKEND_LZ4KD=y" >> ./common/arch/arm64/configs/gki_defconfig
+            echo "CONFIG_ZRAM_BACKEND_842=y" >> ./common/arch/arm64/configs/gki_defconfig
+          fi
+          # 开启O2编译优化配置
+          echo "CONFIG_CC_OPTIMIZE_FOR_PERFORMANCE=y" >> ./common/arch/arm64/configs/gki_defconfig
+          # 禁用 defconfig 检查
+          sed -i 's/check_defconfig//' ./common/build.config.gki
+          #跳过将uapi标准头安装到 usr/include 目录的不必要操作，节省编译时间
+          echo "CONFIG_HEADERS_INSTALL=n" >> ./common/arch/arm64/configs/gki_defconfig
+          # 6.12内核Rust配置
+          echo "CONFIG_RUST=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_ANDROID_BINDER_IPC_RUST=m" >> ./common/arch/arm64/configs/gki_defconfig
+          # 应用 CVE_2026_43499 修复补丁
+          cd common
+          wget https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/other_patch/cve-2026-43499-rtmutex-6.12.patch
+          patch -p1 -F 3 < cve-2026-43499-rtmutex-6.12.patch
+          
+      - name: 启用网络功能增强优化配置
+        if: inputs.better_net
+        run: |
+          cd kernel_workspace
+          #开启增强 Netfilter 防火墙扩展模块,支持基于地址类型的匹配规则,启用 IP 集合支持,提高防火墙规则灵活性,支持更复杂的流量过滤策略
+          echo "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_NETFILTER_XT_SET=y" >> ./common/arch/arm64/configs/gki_defconfig
+          #启用 IP 集框架及其多种数据结构实现,提供高效的大规模 IP 地址管理,提高防火墙规则处理效率,减少内存占用
+          echo "CONFIG_IP_SET=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_MAX=65534" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_BITMAP_IP=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_BITMAP_IPMAC=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_BITMAP_PORT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_IP=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_IPMARK=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_IPPORT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_IPPORTIP=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_IPPORTNET=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_IPMAC=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_MAC=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_NETPORTNET=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_NET=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_NETNET=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_NETPORT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_HASH_NETIFACE=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP_SET_LIST_SET=y" >> ./common/arch/arm64/configs/gki_defconfig
+          #启用 IPv6 网络地址转换
+          echo "CONFIG_IP6_NF_NAT=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_IP6_NF_TARGET_MASQUERADE=y" >> ./common/arch/arm64/configs/gki_defconfig
+          #由于部分机型的vintf兼容性检测规则，在开启CONFIG_IP6_NF_NAT后开机会出现"您的设备内部出现了问题。请联系您的设备制造商了解详情。"的提示，故添加一个配置修复补丁，在编译内核时隐藏CONFIG_IP6_NF_NAT=y但不影响对应功能编译
+          cd common
+          wget https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/other_patch/config.patch
+          patch -p1 -F 3 < config.patch || true
+
+      - name: 添加 BBR 等一系列拥塞控制算法
+        run: |
+          if [[ "${{ github.event.inputs.bbr_enable }}" != "false" ]]; then
+            echo "正在添加BBR等拥塞控制算法..."
+            cd kernel_workspace
+            #开启TCP拥塞控制算法控制器（必需）
+            echo "CONFIG_TCP_CONG_ADVANCED=y" >> ./common/arch/arm64/configs/gki_defconfig
+            ################################################################################################################################
+            # BBR：基于链路容量的代表拥塞控制算法，不再使用丢包、延时等信号去衡量拥塞是否发生，而是直接对网络建模来应对、避免真实的网络拥塞；
+            # 具有高吞吐、低延迟、抗丢包的特点，但在手机上使用时由于持续探测带宽/RTT、高频计算与发包增加 CPU 和射频模块功耗，会增加耗电及发热；
+            # 且移动基站缓冲区深度通常较小（~50ms），BBR 的带宽探测阶段（ProbeRTT）过度降窗可能导致吞吐量骤降，且网络切换（WiFi→5G）时需重新
+            # 探测参数，反而增加延迟或导致速率振荡（短暂卡顿），且存在 RTT 不公平性，与基于丢包的流竞争时可能过于强势，在混合网络环境中
+            #（如 BBR + CUBIC 共存），BBR 会抢占更多其他软件的带宽，降低其他应用的公平性（如后台软件更新影响前台视频播放）。
+            # 因此，虽然BBR可以显著减少排队延迟，抗丢包能力强，带宽利用率高，但由于其会增加耗电，且易导致网络速率波动，故安卓系统默认不使用
+            # BBR拥塞算法，而是使用在吞吐量、稳定性、兼容性、能效之间取得最佳平衡的CUBIC算法。在开启BBR前，请考虑自己是否真的有使用BBR的必要。
+            ################################################################################################################################
+            echo "CONFIG_TCP_CONG_BBR=y" >> ./common/arch/arm64/configs/gki_defconfig
+            #CUBIC：安卓的默认TCP拥塞控制算法，在吞吐量、稳定性、兼容性、能效之间取得最佳平衡，具有高兼容性与公平性、抗网络波动性强、低计算开销的特点，是绝大部分移动场景的优先选择
+            echo "CONFIG_TCP_CONG_CUBIC=y" >> ./common/arch/arm64/configs/gki_defconfig
+            #VEGAS：基于时延的拥塞控制算法之一，将回路响应时间（Round Trip Time，RTT）增加视为出现拥塞，增加时增大拥塞窗口，减小时减小拥塞窗口
+            echo "CONFIG_TCP_CONG_VEGAS=y" >> ./common/arch/arm64/configs/gki_defconfig
+            #New Vegas：Vegas 算法的改进版，优化了 RTT 测量和竞争公平性，可以更准确地检测拥塞，与 Reno/CUBIC 共存能力提升
+            echo "CONFIG_TCP_CONG_NV=y" >> ./common/arch/arm64/configs/gki_defconfig
+            #Westwood+：基于带宽估计（ACK 到达率）动态设置拥塞窗口和慢启动阈值；快速恢复，适合无线网络（区分拥塞丢包与无线丢包）
+            echo "CONFIG_TCP_CONG_WESTWOOD=y" >> ./common/arch/arm64/configs/gki_defconfig
+            #HTCP：一种基于损失的算法，使用 AIMD 来控制拥塞窗口，根据 RTT 动态调整增长因子，结合延迟和丢包信号，针对高延迟的高速网络进行优化
+            echo "CONFIG_TCP_CONG_HTCP=y" >> ./common/arch/arm64/configs/gki_defconfig
+            #brutal：一种通过主动探测 + 激进抢占最大化吞吐量的拥塞算法，无拥塞窗口上限，轻度丢包（<20%）不降窗，避免类似 BBR 的 ProbeRTT 阶段，
+            #持续维持高发送速率，与 Reno/CUBIC 共存时，Brutal 可通过高频发包抢占 90%+ 带宽，适用于高丢包弱网环境（如公共 Wi-Fi、蜂窝网络）及
+            #直播推流、云游戏上行链路等需优先保证吞吐量而非延迟敏感的场景，提升弱网吞吐性能，对抗运营商 QoS 限速。但由于TCP Brutal 仅在应用程序
+            #对每个 TCP 连接设置带宽参数之后才能正常工作，绝大部分安卓应用都不支持该操作，故请勿将 TCP Brutal 设置成默认拥塞控制算法。
+            echo "CONFIG_TCP_CONG_BRUTAL=y" >> ./common/arch/arm64/configs/gki_defconfig
+            if [[ "${{ github.event.inputs.bbr_enable }}" == "default" ]]; then
+              echo "正在将BBR设为默认拥塞控制算法..."
+              echo "CONFIG_DEFAULT_TCP_CONG=bbr" >> ./common/arch/arm64/configs/gki_defconfig
+            else
+              echo "CONFIG_DEFAULT_TCP_CONG=cubic" >> ./common/arch/arm64/configs/gki_defconfig
+            fi
+          fi
+
+      - name: 启用 Droidspaces 容器支持
+        run: |
+          if [[ "${{ github.event.inputs.droidspaces_enable }}" != "false" ]]; then
+            echo "正在启用 Droidspaces 容器支持..."
+            cd kernel_workspace/common
+            # 应用 Droidspaces 容器必须补丁
+            wget https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/droidspaces_patch/fix_sysvipc_kabi_a16-6.12.patch
+            patch -p1 -F 3 < fix_sysvipc_kabi_a16-6.12.patch || true
+            # 修补 oplus_bsp_midas 行为，避免开机崩溃
+            wget https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/droidspaces_patch/fix_oplus_bsp_midas.patch
+            patch -p1 -F 3 < fix_oplus_bsp_midas.patch || true
+            # 修补 oplus_bsp_sched_assist 数组越界访问导致的运行随机崩溃
+            wget https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/droidspaces_patch/ddl_hit_hook.patch
+            patch -p1 -F 3 < ddl_hit_hook.patch || true
+            # 应用 NTSync 补丁
+            wget https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/droidspaces_patch/ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch
+            patch -p1 -F 3 < ntsync_compat_${{ env.ANDROID_VERSION }}-${{ env.KERNEL_VERSION }}.patch || true
+            # 开启 Droidspaces 容器所需内核支持
+            echo "CONFIG_PID_NS=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_IPC_NS=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_USER_NS=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_SYSVIPC=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_DEVTMPFS=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NAMESPACES=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_POSIX_MQUEUE=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NETFILTER_XT_MATCH_ADDRTYPE=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NETFILTER_XT_TARGET_LOG=y" >> ./arch/arm64/configs/gki_defconfig
+            echo "CONFIG_NETFILTER_XT_MATCH_RECENT=y" >> ./arch/arm64/configs/gki_defconfig
+            # 未经测试的配置选项，可能导致bug
+            #echo "CONFIG_CGROUP_DEVICE=y" >> ./arch/arm64/configs/gki_defconfig
+            #echo "CONFIG_CGROUP_PIDS=y" >> ./arch/arm64/configs/gki_defconfig
+            #echo "CONFIG_FW_LOADER_COMPRESS=y" >> ./arch/arm64/configs/gki_defconfig
+            #echo "CONFIG_BRIDGE_NETFILTER=y" >> ./arch/arm64/configs/gki_defconfig
+            #echo "CONFIG_NF_TABLES=y" >> ./arch/arm64/configs/gki_defconfig
+            # 开启 NTSync
+            echo "CONFIG_NTSYNC=y" >> ./arch/arm64/configs/gki_defconfig
+            if [[ "${{ github.event.inputs.droidspaces_enable }}" == "extend" ]]; then
+              echo "正在启用容器环境扩展支持..."
+              # 开启虚拟 HCI 设备支持
+              echo "CONFIG_BT_HCIVHCI=y" >> ./arch/arm64/configs/gki_defconfig
+              # 开启 systemd-coredump 支持
+              echo "CONFIG_STATIC_USERMODEHELPER=n" >> ./arch/arm64/configs/gki_defconfig
+              # 添加 Lindroid EVDI DRM 驱动
+              # wget https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/${{ env.KERNEL_VERSION }}/droidspaces_patch/evdi_drm.patch
+              # patch -p1 -F 3 < evdi_drm.patch || true
+              # echo "CONFIG_DRM_LINDROID_EVDI=y" >> ./arch/arm64/configs/gki_defconfig
+            fi
+          fi
+
+      - name: 启用ADIOS IO调度器
+        if: inputs.adios_enable
+        run: |
+          echo "正在启用ADIOS IO调度器(将截止时间优先调度算法与基于自主学习的自适应延迟控制算法相结合, 降低I/O延迟)…"
+          cd kernel_workspace
+          echo "CONFIG_MQ_IOSCHED_ADIOS=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_MQ_IOSCHED_DEFAULT_ADIOS=y" >> ./common/arch/arm64/configs/gki_defconfig
+
+      - name: 启用Re-Kernel支持
+        if: inputs.rekernel_enable
+        run: |
+          echo "正在启用Re-Kernel支持(用于与Freezer,NoActive等软件配合使用,提升冻结后台能力)…"
+          cd kernel_workspace
+          echo "CONFIG_REKERNEL=y" >> ./common/arch/arm64/configs/gki_defconfig
+          echo "CONFIG_REKERNEL_NETWORK=y" >> ./common/arch/arm64/configs/gki_defconfig
+
+      - name: 启用内核级基带保护
+        if: inputs.baseband_guard
+        run: |
+          echo "正在启用启用内核级基带保护支持…"
+          cd kernel_workspace
+          echo "CONFIG_BBG=y" >> ./common/arch/arm64/configs/gki_defconfig
+          cd ./common
+          curl -sSL https://github.com/cctv18/Baseband-guard/raw/master/setup.sh | bash
+          sed -i '/^config LSM$/,/^help$/{ /^[[:space:]]*default/ { /baseband_guard/! s/selinux/selinux,baseband_guard/ } }' security/Kconfig
+
+      - name: 添加制作名称
+        run: |
+          cd kernel_workspace
+          echo "替换内核版本后缀..."
+          if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
+            echo "当前内核版本后缀：${{ github.event.inputs.kernel_suffix }}"
+            for f in ./common/scripts/setlocalversion; do
+              sed -i "\$s|echo \"\\\$res\"|echo \"-${{ github.event.inputs.kernel_suffix }}\"|" "$f"
+            done
+            sudo sed -i 's/-4k/-${{ github.event.inputs.kernel_suffix }}/g' ./common/arch/arm64/configs/gki_defconfig
+          else
+            echo "当前内核版本后缀：${{ env.KERNEL_NAME }}"
+            for f in ./common/scripts/setlocalversion; do
+              sed -i "\$s|echo \"\\\$res\"|echo \"-${{ env.KERNEL_NAME }}\"|" "$f"
+            done
+            sudo sed -i 's/-4k/-${{ env.KERNEL_NAME }}/g' ./common/arch/arm64/configs/gki_defconfig
+          fi
+          sed -i 's/${scm_version}//' ./common/scripts/setlocalversion
+          echo "CONFIG_LOCALVERSION_AUTO=n" >> ./common/arch/arm64/configs/gki_defconfig
+           
+      - name: 构建内核
+        run: |
+          WORKDIR="$(pwd)"
+          export PATH="/usr/lib/ccache:$PATH"
+          export PATH="$WORKDIR/kernel_workspace/clang19/bin:$PATH"
+          export PATH="$WORKDIR/kernel_workspace/build-tools/bin:$PATH"
+          export PATH="$WORKDIR/kernel_workspace/rust/bin:$PATH"
+          export CLANG_DIR="$WORKDIR/kernel_workspace/clang19/bin"
+          CLANG_VERSION="$($CLANG_DIR/clang --version | head -n 1)"
+          LLD_VERSION="$($CLANG_DIR/ld.lld --version | head -n 1)"
+          RUSTC_VERSION="$(rustc -V 2>/dev/null | head -n1)"
+          BINDGEN_VERSION="$(bindgen --version 2>/dev/null | head -n1)"
+          echo "编译器信息:"
+          echo "Clang版本: $CLANG_VERSION"
+          echo "LLD版本: $LLD_VERSION"
+          echo "Rustc版本: $RUSTC_VERSION"
+          echo "Bindgen版本: $BINDGEN_VERSION"
+          pahole_version=$(pahole --version 2>/dev/null | head -n1); [ -z "$pahole_version" ] && echo "pahole版本：未安装" || echo "pahole版本：$pahole_version"
+          
+          export CCACHE_LOGFILE="${{ github.workspace }}/kernel_workspace/ccache.log"
+          export CCACHE_COMPILERCHECK="none"
+          export CCACHE_BASEDIR="${{ github.workspace }}"
+          export CCACHE_NOHASHDIR="true"
+          export CCACHE_NOHARDLINK="true"
+          export CCACHE_DIR="${{ env.CCACHE_DIR }}"
+          export CCACHE_MAXSIZE="3G"
+          export CCACHE_IS_KERNEL_COMPILING="true"
+          echo "sloppiness = file_stat_matches,include_file_ctime,include_file_mtime,pch_defines,file_macro,time_macros" >> "$CCACHE_DIR/ccache.conf"
+          
+          cd kernel_workspace/common
+          wget https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/lib/libfakestat.so
+          wget https://github.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/raw/refs/heads/main/lib/libfaketimeMT.so
+          chmod 777 ./*.so
+          export FAKESTAT="2025-05-25 12:00:00"
+          export FAKETIME="@2025-05-25 13:00:00"
+          echo "FAKESTAT=$FAKESTAT" >> $GITHUB_ENV
+          echo "FAKETIME=$FAKETIME" >> $GITHUB_ENV
+          # 固定内核编译时间，让 uname -v / compile.h 显示为指定时间
+          export KBUILD_BUILD_VERSION=1
+          export KBUILD_BUILD_TIMESTAMP="Fri Dec  5 02:05:55 UTC 2025"
+          export KBUILD_BUILD_USER="build"
+          export KBUILD_BUILD_HOST="github-actions"
+          export SOURCE_DATE_EPOCH=$(date -u -d "$KBUILD_BUILD_TIMESTAMP" +%s)
+          echo "KBUILD_BUILD_VERSION=$KBUILD_BUILD_VERSION" >> $GITHUB_ENV
+          echo "KBUILD_BUILD_TIMESTAMP=$KBUILD_BUILD_TIMESTAMP" >> $GITHUB_ENV
+          echo "KBUILD_BUILD_USER=$KBUILD_BUILD_USER" >> $GITHUB_ENV
+          echo "KBUILD_BUILD_HOST=$KBUILD_BUILD_HOST" >> $GITHUB_ENV
+          echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" >> $GITHUB_ENV
+          SO_DIR=$(pwd)
+          export PRELOAD_LIBS="$SO_DIR/libfakestat.so $SO_DIR/libfaketimeMT.so"
+          export REAL_CLANG_PATH="$WORKDIR/kernel_workspace/clang19/bin/clang"
+          #创建 CC (编译器) 包装器
+          echo '#!/bin/bash' > cc-wrapper
+          echo 'export LD_PRELOAD="'$PRELOAD_LIBS'"' >> cc-wrapper
+          echo 'export FAKESTAT="'$FAKESTAT'"' >> cc-wrapper
+          echo 'export FAKETIME="'$FAKETIME'"' >> cc-wrapper
+          echo 'ccache $REAL_CLANG_PATH "$@"' >> cc-wrapper
+          #创建 LD (链接器) 包装器
+          echo '#!/bin/bash' > ld-wrapper
+          echo 'export LD_PRELOAD="'$PRELOAD_LIBS'"' >> ld-wrapper
+          echo 'export FAKESTAT="'$FAKESTAT'"' >> ld-wrapper
+          echo 'export FAKETIME="'$FAKETIME'"' >> ld-wrapper
+          echo 'ld.lld "$@"' >> ld-wrapper
+          
+          # 测试时间劫持测试是否正常工作
+          echo "--- [Wrapper Test] 正在创建通用的时间劫持测试脚本 ---"
+          echo '#!/bin/bash' > test-wrapper.sh
+          echo 'export LD_PRELOAD="'$PRELOAD_LIBS'"' >> test-wrapper.sh
+          echo 'export FAKESTAT="'$FAKESTAT'"' >> test-wrapper.sh
+          echo 'export FAKETIME="'$FAKETIME'"' >> test-wrapper.sh
+          echo 'echo ">>> Wrapper 内部环境检查完毕."' >> test-wrapper.sh
+          echo 'exec "$@"' >> test-wrapper.sh # 执行所有传入的参数
+          chmod +x test-wrapper.sh
+          echo "--- [Wrapper Test] 正在测试 (date) 命令 ---"
+          ./test-wrapper.sh date
+          echo "--- [Wrapper Test] 正在测试 (stat) 命令 ---"
+          ./test-wrapper.sh stat ./Makefile
+          echo "--- [Wrapper Test] 测试完毕 ---"
+          chmod +x cc-wrapper ld-wrapper
+          echo "--- 编译前环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"
+          echo "--- 编译前环境文件时间戳: ---"
+          LD_PRELOAD=$PRELOAD_LIBS stat ./Makefile
+          
+          # 6.12内核make编译核心配置：
+          # 1. 重映射物理路径 (由于6.12内核引入了Rust代码，计算内核符号版本的工具变成了gendwarfksyms，而gendwarfksyms无法正确预处理绝对路径，故我们需要手动把绝对路径重映射为相对路径，否则内核符号校验值会大面积出错)
+          COMMON_REAL_PATH=$(pwd -P)
+          ROOT_REAL_PATH=$(dirname "$COMMON_REAL_PATH")
+          KCFLAGS+=" -fdebug-prefix-map=$ROOT_REAL_PATH=."
+          KCFLAGS+=" -fmacro-prefix-map=$ROOT_REAL_PATH=."
+          KCFLAGS+=" -ffile-prefix-map=$ROOT_REAL_PATH=."
+          # 2. 声明Rust等工具（此处若不进行声明，内核编译前的Rust环境预检测脚本scripts/rust_is_available.sh会检测失败，导致内核无法正常开启Rust代码编译）
+          export RUSTC="rustc"
+          export BINDGEN="bindgen"
+          export CC="clang"
+          export LIBCLANG_PATH="$WORKDIR/kernel_workspace/clang19/lib"
+          # 3. 配置KCFLAGS
+          KCFLAGS+=" -no-canonical-prefixes"
+          KCFLAGS+=" -O2"
+          KCFLAGS+=" -pipe"
+          KCFLAGS+=" -Wno-error"
+          KCFLAGS+=" -fno-stack-protector"
+          KCFLAGS+=" -D__ANDROID_COMMON_KERNEL__"
+          export KCFLAGS
+          # 4. 配置其他工具及选项（非必须，防错冗余）
+          export HOSTCC=clang
+          export LD="ld.lld"
+          export HOSTLD=ld.lld
+          export LLVM=1 LLVM_IAS=1
+          export ARCH=arm64 SUBARCH=arm64
+          export CROSS_COMPILE=aarch64-linux-gnu-
+          export LD=ld.lld HOSTLD=ld.lld AR=llvm-ar NM=llvm-nm AS=clang READELF=llvm-readelf
+          export OBJCOPY=llvm-objcopy OBJDUMP=llvm-objdump OBJSIZE=llvm-size STRIP=llvm-strip
+          # 5. 编译前运行官方环境配置脚本
+          source "./_setup_env.sh" 2>/dev/null || true
+          
+          #在构建内核的同时清除不必要的.NET, Android NDK, Haskell, CodeQL运行库，清理空间且不阻塞后续步骤运行
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="clang" LD="ld.lld" OBJCOPY="llvm-objcopy" O=out gki_defconfig &&
+          export CC="$(pwd)/cc-wrapper" && export LD="$(pwd)/ld-wrapper" &&
+          make -j$(nproc --all) LLVM=1 ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- CC="$(pwd)/cc-wrapper" LD="$(pwd)/ld-wrapper" OBJCOPY="llvm-objcopy" O=out Image
+          
+          # 编译后时间劫持二次校验
+          echo "--- 编译后环境时间: $(LD_PRELOAD=$PRELOAD_LIBS date) ---"
+          echo "--- 编译后环境文件时间戳: ---"
+          LD_PRELOAD=$PRELOAD_LIBS stat ./Makefile
+          echo "内核编译完成！"
+          if [[ "${{ github.event.inputs.ccache_debug }}" == "true" ]]; then
+            echo "正在打包ccache日志及调试信息..."
+            cd ..
+            cp ./common/out/vmlinux.symvers ./vmlinux.symvers
+            cp ./common/out/.config ./config
+            zip -r9 debug.zip ccache.log config vmlinux.symvers
+          fi
+          echo "ccache状态："
+          ccache -s
+          echo "编译后空间:"
+          df -h
+
+      - name: 应用KPM并修补内核（FinaSU 线）
+        if: inputs.kpm_enable
+        run: |
+          echo "正在应用 KPatch-Next 并修补内核镜像…"
+          cd kernel_workspace/common/out/arch/arm64/boot
+          [ -f Image ] || { echo "Image 不存在，跳过"; exit 0; }
+          # kptools / kpimg 只有上游 KernelSU-Next/KPatch-Next 发布，
+          # cctv18 的 fork 只提供 kpn.zip（AK3 里那份），两者配合使用与主线一致
+          BASE="https://github.com/KernelSU-Next/KPatch-Next/releases/latest/download"
+          wget -q "$BASE/kptools-linux" -O ./kptools-linux || { echo "下载 kptools 失败"; exit 1; }
+          wget -q "$BASE/kpimg-linux"   -O ./kpimg-linux   || { echo "下载 kpimg 失败"; exit 1; }
+          chmod +x ./kptools-linux
+          ./kptools-linux -p -i ./Image -k ./kpimg-linux -o ./oImage || { echo "kptools 打补丁失败"; exit 1; }
+          [ -s ./oImage ] || { echo "输出镜像为空"; exit 1; }
+          rm -f Image && mv oImage Image
+          echo "KPM 已打入内核镜像: $(ls -l Image | awk '{print $5}') 字节"
+
+      - name: 保存新的 ccache 缓存
+        if: inputs.ccache_update || steps.ccache-restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ env.CCACHE_DIR }}
+          key: ${{ env.CCACHE_REAL_KEY }}-${{ runner.os }}-main
+         
+      - name: 克隆 AnyKernel3 并打包
+        id: create_zip
+        run: |
+          cd kernel_workspace
+          git clone https://github.com/cctv18/AnyKernel3 --depth=1
+          rm -rf ./AnyKernel3/.git
+          cd AnyKernel3
+          cp ../common/out/arch/arm64/boot/Image ./Image
+          if [[ ! -f ./Image ]]; then
+            echo "未找到内核镜像文件，构建可能出错"
+            exit 1
+          fi
+          if [[ "${{ github.event.inputs.ksu_type }}" == "deepseeksu" || "${{ github.event.inputs.ksu_type }}" == "finasu" ]]; then
+            KSU_TYPENAME="DeepseekSU"
+          elif [[ "${{ github.event.inputs.ksu_type }}" == "sukisu" ]]; then
+            KSU_TYPENAME="SukiSU"
+          elif [[ "${{ github.event.inputs.ksu_type }}" == "bakasu" ]]; then
+            KSU_TYPENAME="BakaSU"
+          elif [[ "${{ github.event.inputs.ksu_type }}" == "ksunext" ]]; then
+            KSU_TYPENAME="KSUNext"
+          elif [[ "${{ github.event.inputs.ksu_type }}" == "ksu" ]]; then
+            KSU_TYPENAME="KSU"
+          else
+            KSU_TYPENAME="none"
+          fi
+          if [[ "${{ github.event.inputs.lz4kd_enable }}" == "true" ]]; then
+            wget https://raw.githubusercontent.com/tucoluqum48-lab/oppo_oplus_realme_sm8850/refs/heads/main/zram.zip
+          fi
+          if [[ ${{ github.event.inputs.kpm_enable }} == 'true' ]]; then
+            wget https://github.com/cctv18/KPatch-Next/releases/latest/download/kpn.zip
+          fi
+          if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
+            AK3_NAME=AnyKernel3_${KSU_TYPENAME}_${{ env.KSUVER }}_${{ env.KERNEL_VERSION }}_${{ github.event.inputs.kernel_suffix }}.zip
+          else
+            AK3_NAME=AnyKernel3_${KSU_TYPENAME}_${{ env.KSUVER }}_${{ env.KERNEL_VERSION }}_${{ env.KERNEL_NAME }}.zip
+          fi
+          zip -r ../$AK3_NAME ./*
+          echo "ak3name=$AK3_NAME" >> $GITHUB_OUTPUT
+          
+          #为AK3添加注释（调试信息）
+          CLEAN_SUB_VERSION="${{ env.SUB_VERSION }}"
+          CLEAN_SUB_VERSION="${CLEAN_SUB_VERSION%_mtk}"
+          if [[ -n "${{ github.event.inputs.kernel_suffix }}" ]]; then
+            FULL_VERSION=${{ env.KERNEL_VERSION }}.${CLEAN_SUB_VERSION}-${{ github.event.inputs.kernel_suffix }}
+          else
+            FULL_VERSION=${{ env.KERNEL_VERSION }}.${CLEAN_SUB_VERSION}-${{ env.KERNEL_NAME }}
+          fi
+          TIME_NOW="$(TZ='Asia/Shanghai' date +'%Y-%m-%d %H:%M:%S')"
+          echo "Author: $GITHUB_ACTOR" > ./ak3.log
+          echo "Repo: tucoluqum48-lab/oppo_oplus_realme_sm8850" >> ./ak3.log
+          echo "Branch: main" >> ./ak3.log
+          echo "Run ID: $GITHUB_RUN_ID" >> ./ak3.log
+          echo "Commit: $GITHUB_SHA" >> ./ak3.log
+          echo "Time: $TIME_NOW" >> ./ak3.log
+          echo "Kernel Ver: $FULL_VERSION" >> ./ak3.log
+          echo "KSU Branch: ${KSU_TYPENAME}" >> ./ak3.log
+          echo "KSU Ver: ${KSUVER}" >> ./ak3.log
+          echo "susfs: ${{ github.event.inputs.susfs_enable }}" >> ./ak3.log
+          echo "KPM: ${{ github.event.inputs.kpm_enable }}" >> ./ak3.log
+          echo "LZ4: ${{ github.event.inputs.lz4_enable }}" >> ./ak3.log
+          echo "LZ4KD: ${{ github.event.inputs.lz4kd_enable }}" >> ./ak3.log
+          echo "IPset: ${{ github.event.inputs.better_net }}" >> ./ak3.log
+          echo "BBR&Brutal: ${{ github.event.inputs.bbr_enable }}" >> ./ak3.log
+          echo "Droidspaces: ${{ github.event.inputs.droidspaces_enable }}" >> ./ak3.log
+          echo "ADIOS: ${{ github.event.inputs.adios_enable }}" >> ./ak3.log
+          echo "Re-Kernel: ${{ github.event.inputs.rekernel_enable }}" >> ./ak3.log
+          echo "BBG: ${{ github.event.inputs.baseband_guard }}" >> ./ak3.log
+          zip -z ../$AK3_NAME < ./ak3.log
+
+      - name: 上传 Ccache 调试日志
+        if: always() && inputs.ccache_debug
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ github.workspace }}/kernel_workspace/debug.zip
+          archive: false
+
+      - name: 上传 ZIP 工件
+        uses: actions/upload-artifact@v7
+        with:
+          path: ${{ github.workspace }}/kernel_workspace/AnyKernel*.zip
+          archive: false
