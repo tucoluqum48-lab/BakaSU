@@ -1,4 +1,4 @@
-name: Replay FinaSU v2.0.4 (brand)
+name: Replay FinaSU v2.0.5 (brand)
 
 on:
   workflow_dispatch:
@@ -19,8 +19,8 @@ jobs:
         run: |
           set -e
           git remote add upstream https://github.com/LyraVoid/FinaSU.git
-          git fetch --no-tags upstream refs/tags/v2.0.4:refs/tags/up-v2.0.4
-          git rev-parse up-v2.0.4 > /tmp/v204.sha
+          git fetch --no-tags upstream refs/tags/v2.0.5:refs/tags/up-v2.0.5
+          git rev-parse up-v2.0.5 > /tmp/v204.sha
           echo "v2.0.4 = $(cat /tmp/v204.sha)"
           echo "base 8633a6dc 是否在本地: $(git cat-file -t 8633a6dc 2>/dev/null || echo no)"
 
@@ -31,10 +31,10 @@ jobs:
           echo "patch 大小: $(wc -c < /tmp/ours.patch) B"
           echo "文件数: $(grep -c '^diff --git' /tmp/ours.patch)"
 
-      - name: Create v204-brand and apply
+      - name: Create v205-brand and apply
         run: |
           set -e
-          git checkout -B v204-brand $(cat /tmp/v204.sha)
+          git checkout -B v205-brand $(cat /tmp/v204.sha)
           git log -1 --oneline
           set +e
           git apply --3way /tmp/ours.patch > /tmp/apply.log 2>&1
@@ -58,12 +58,12 @@ jobs:
         if: env.APPLY_RC == '0'
         run: |
           set -e
-          sed -i 's/return 33418  \/\/ FIXED_MANAGER_VERSION/return 33428  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
-          sed -i 's/"v2.0.3"  \/\/ FIXED_MANAGER_VERSION/"v2.0.4"  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
+          sed -i 's/return 33418  \/\/ FIXED_MANAGER_VERSION/return 33430  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
+          sed -i 's/"v2.0.3"  \/\/ FIXED_MANAGER_VERSION/"v2.0.5"  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
           grep -n 'FIXED_MANAGER_VERSION' manager/build.gradle.kts
           git -c user.email=ci@dsha -c user.name=dsha add -A
-          git -c user.email=ci@dsha -c user.name=dsha commit -m "feat(v2.0.4): 重放 DeepseekSU 自有改动（版本 33426 / v2.0.4）"
-          git push origin HEAD:v204-brand --force
+          git -c user.email=ci@dsha -c user.name=dsha commit -m "feat(v2.0.5): 重放 DeepseekSU 自有改动（版本 33430 / v2.0.5）"
+          git push origin HEAD:v205-brand --force
 
       - name: Fail on conflicts
         if: env.APPLY_RC != '0'
