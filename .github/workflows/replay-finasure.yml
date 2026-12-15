@@ -58,8 +58,8 @@ jobs:
         if: env.APPLY_RC == '0'
         run: |
           set -e
-          sed -i 's/return 33418  \/\/ FIXED_MANAGER_VERSION/return 33430  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
-          sed -i 's/"v2.0.3"  \/\/ FIXED_MANAGER_VERSION/"v2.0.5"  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
+          sed -i 's/return 33428  \/\/ FIXED_MANAGER_VERSION/return 33430  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
+          sed -i 's/"v2.0.4"  \/\/ FIXED_MANAGER_VERSION/"v2.0.5"  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
           grep -n 'FIXED_MANAGER_VERSION' manager/build.gradle.kts
           git -c user.email=ci@dsha -c user.name=dsha add -A
           git -c user.email=ci@dsha -c user.name=dsha commit -m "feat(v2.0.5): 重放 DeepseekSU 自有改动（版本 33430 / v2.0.5）"
