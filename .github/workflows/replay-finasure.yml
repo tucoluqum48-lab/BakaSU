@@ -11,7 +11,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tucoluqum48-lab/FinaSU
-          ref: v203-brand
+          ref: v204-brand
           fetch-depth: 0
           token: ${{ secrets.GH_PAT }}
 
@@ -22,12 +22,12 @@ jobs:
           git fetch --no-tags upstream refs/tags/v2.0.5:refs/tags/up-v2.0.5
           git rev-parse up-v2.0.5 > /tmp/v204.sha
           echo "v2.0.4 = $(cat /tmp/v204.sha)"
-          echo "base 8633a6dc 是否在本地: $(git cat-file -t 8633a6dc 2>/dev/null || echo no)"
+          echo "base b6e1ce74 是否在本地: $(git cat-file -t 8633a6dc 2>/dev/null || echo no)"
 
       - name: Build our change patch
         run: |
           set -e
-          git diff --binary 8633a6dc v203-brand > /tmp/ours.patch
+          git diff --binary b6e1ce74 v204-brand > /tmp/ours.patch
           echo "patch 大小: $(wc -c < /tmp/ours.patch) B"
           echo "文件数: $(grep -c '^diff --git' /tmp/ours.patch)"
 
