@@ -1,4 +1,4 @@
-name: Replay FinaSU v2.0.5 (brand)
+name: Replay FinaSU v2.0.6 (brand)
 
 on:
   workflow_dispatch:
@@ -11,30 +11,30 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tucoluqum48-lab/FinaSU
-          ref: v204-brand
+          ref: v205-brand
           fetch-depth: 0
           token: ${{ secrets.GH_PAT }}
 
-      - name: Fetch upstream v2.0.4 tag
+      - name: Fetch upstream v2.0.6 tag
         run: |
           set -e
           git remote add upstream https://github.com/LyraVoid/FinaSU.git
-          git fetch --no-tags upstream refs/tags/v2.0.5:refs/tags/up-v2.0.5
-          git rev-parse up-v2.0.5 > /tmp/v204.sha
-          echo "v2.0.4 = $(cat /tmp/v204.sha)"
+          git fetch --no-tags upstream refs/tags/v2.0.6:refs/tags/up-v2.0.6
+          git rev-parse up-v2.0.6 > /tmp/v204.sha
+          echo "v2.0.6 = $(cat /tmp/v204.sha)"
           echo "base b6e1ce74 是否在本地: $(git cat-file -t 8633a6dc 2>/dev/null || echo no)"
 
       - name: Build our change patch
         run: |
           set -e
-          git diff --binary b6e1ce74 v204-brand > /tmp/ours.patch
+          git diff --binary e8e7fd49 v205-brand > /tmp/ours.patch
           echo "patch 大小: $(wc -c < /tmp/ours.patch) B"
           echo "文件数: $(grep -c '^diff --git' /tmp/ours.patch)"
 
-      - name: Create v205-brand and apply
+      - name: Create v206-brand and apply
         run: |
           set -e
-          git checkout -B v205-brand $(cat /tmp/v204.sha)
+          git checkout -B v206-brand $(cat /tmp/v204.sha)
           git log -1 --oneline
           set +e
           git apply --3way /tmp/ours.patch > /tmp/apply.log 2>&1
@@ -58,12 +58,12 @@ jobs:
         if: env.APPLY_RC == '0'
         run: |
           set -e
-          sed -i 's/return 33428  \/\/ FIXED_MANAGER_VERSION/return 33430  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
-          sed -i 's/"v2.0.4"  \/\/ FIXED_MANAGER_VERSION/"v2.0.5"  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
+          sed -i 's/return 33430  \/\/ FIXED_MANAGER_VERSION/return 33434  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
+          sed -i 's/"v2.0.5"  \/\/ FIXED_MANAGER_VERSION/"v2.0.6"  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
           grep -n 'FIXED_MANAGER_VERSION' manager/build.gradle.kts
           git -c user.email=ci@dsha -c user.name=dsha add -A
-          git -c user.email=ci@dsha -c user.name=dsha commit -m "feat(v2.0.5): 重放 DeepseekSU 自有改动（版本 33430 / v2.0.5）"
-          git push origin HEAD:v205-brand --force
+          git -c user.email=ci@dsha -c user.name=dsha commit -m "feat(v2.0.6): 重放 DeepseekSU 自有改动（版本 33434 / v2.0.6）"
+          git push origin HEAD:v206-brand --force
 
       - name: Fail on conflicts
         if: env.APPLY_RC != '0'
