@@ -121,7 +121,7 @@ jobs:
         run: |
           find fina/manager/app/build/outputs -name '*.apk' -exec ls -lh {} \;
 
-      - name: 下载官方 ksud（v2.0.5 release 的 APK 内 libksud.so）
+      - name: 下载官方 ksud（v2.0.6 release 的 APK 内 libksud.so）
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -131,7 +131,7 @@ jobs:
           # 官方 APK 里的 libksud.so 才是与管理器配套的 ksud（支持 plugin 等子命令）；
           # kernel-bundle.zip 里那份较旧，会让"插件"等页面报 unrecognized subcommand
           # 先试固定版本；上游删 tag 时回退到"最新 release 里的 APK"
-          URL="https://github.com/LyraVoid/FinaSU/releases/download/v2.0.5/FinaSU_v2.0.5_33430-release.apk"
+          URL="https://github.com/LyraVoid/FinaSU/releases/download/v2.0.6/FinaSU_v2.0.6_33434-release.apk"
           if ! curl -fsSL --retry 3 -m 600 -o /tmp/kb.apk "$URL"; then
             echo "固定版本下载失败（上游可能删了该 release），改用最新 release"
             LATEST=$(curl -fsSL https://api.github.com/repos/LyraVoid/FinaSU/releases/latest \
