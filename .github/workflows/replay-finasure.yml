@@ -1,4 +1,4 @@
-name: Replay FinaSU v2.2.0 (brand)
+name: Replay FinaSU v2.3.0 (brand)
 
 on:
   workflow_dispatch:
@@ -7,33 +7,33 @@ jobs:
   replay:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout our fork (v211-brand, full history)
+      - name: Checkout our fork (v223-brand, full history)
         uses: actions/checkout@v4
         with:
           repository: tucoluqum48-lab/FinaSU
-          ref: v211-brand
+          ref: v223-brand
           fetch-depth: 0
           token: ${{ secrets.GH_PAT }}
 
-      - name: Fetch upstream v2.1.1 and v2.2.0 tags
+      - name: Fetch upstream v2.2.3 and v2.3.0 tags
         run: |
           set -e
           git remote add upstream https://github.com/LyraVoid/FinaSU.git
-          git fetch --no-tags upstream refs/tags/v2.1.1:refs/tags/up-v2.1.1 refs/tags/v2.2.0:refs/tags/up-v2.2.0
-          echo "v2.2.0 = $(git rev-parse up-v2.2.0)"
-          echo "v2.1.1 = $(git rev-parse up-v2.1.1)"
+          git fetch --no-tags upstream refs/tags/v2.2.3:refs/tags/up-v2.2.3 refs/tags/v2.3.0:refs/tags/up-v2.3.0
+          echo "v2.3.0 = $(git rev-parse up-v2.3.0)"
+          echo "v2.2.3 = $(git rev-parse up-v2.2.3)"
 
       - name: Build our change patch
         run: |
           set -e
-          git diff --binary up-v2.1.1 v211-brand > /tmp/ours.patch
+          git diff --binary up-v2.2.3 v223-brand > /tmp/ours.patch
           echo "patch 大小: $(wc -c < /tmp/ours.patch) B"
           echo "文件数: $(grep -c '^diff --git' /tmp/ours.patch)"
 
-      - name: Create v220-brand and apply
+      - name: Create v230-brand and apply
         run: |
           set -e
-          git checkout -B v220-brand $(git rev-parse up-v2.2.0)
+          git checkout -B v230-brand $(git rev-parse up-v2.3.0)
           git log -1 --oneline
           set +e
           git apply --3way /tmp/ours.patch > /tmp/apply.log 2>&1
@@ -44,7 +44,7 @@ jobs:
           tail -20 /tmp/apply.log
           set -e
           echo "apply rc=$rc"
-          { echo "APPLY_RC=$rc"; } >> $GITHUB_ENV
+          echo "APPLY_RC=$rc" >> $GITHUB_ENV
           if [ "$rc" != "0" ]; then
             echo "--- 冲突文件 ---"
             git diff --name-only --diff-filter=U | head -60
@@ -55,12 +55,12 @@ jobs:
         if: env.APPLY_RC == '0'
         run: |
           set -e
-          sed -i 's/return 33448  \/\/ FIXED_MANAGER_VERSION/return 33457  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
-          sed -i 's/"v2.1.1"  \/\/ FIXED_MANAGER_VERSION/"v2.2.0"  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
+          sed -i 's/return 33475  \/\/ FIXED_MANAGER_VERSION/return 33493  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
+          sed -i 's/return "v2.2.3"  \/\/ FIXED_MANAGER_VERSION/return "v2.3.0"  \/\/ FIXED_MANAGER_VERSION/' manager/build.gradle.kts
           grep -n 'FIXED_MANAGER_VERSION' manager/build.gradle.kts
           git -c user.email=ci@dsha -c user.name=dsha add -A
-          git -c user.email=ci@dsha -c user.name=dsha commit -m "feat(v2.2.0): 重放 DeepseekSU 自有改动（版本 33457 / v2.2.0）"
-          git push origin HEAD:v220-brand --force
+          git -c user.email=ci@dsha -c user.name=dsha commit -m "feat(v2.3.0): 重放 DeepseekSU 自有改动（版本 33493 / v2.3.0）"
+          git push origin HEAD:v230-brand --force
 
       - name: Fail on conflicts
         if: env.APPLY_RC != '0'
